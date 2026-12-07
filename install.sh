@@ -346,6 +346,12 @@ install -m 0644 "$INSTALL_ROOT/deploy/systemd/camera-wifi.service" /etc/systemd/
 install -m 0644 "$INSTALL_ROOT/deploy/systemd/camera-wifi.path" /etc/systemd/system/camera-wifi.path
 install -m 0644 "$INSTALL_ROOT/deploy/systemd/athan-hub-env.service" /etc/systemd/system/athan-hub-env.service
 install -m 0644 "$INSTALL_ROOT/deploy/systemd/athan-hub-env.path" /etc/systemd/system/athan-hub-env.path
+# Reboot by itself after a freeze or kernel crash.
+install -m 0755 -d /etc/systemd/system.conf.d
+install -m 0644 "$INSTALL_ROOT/deploy/systemd/athan-watchdog.conf" /etc/systemd/system.conf.d/athan-watchdog.conf
+install -m 0644 "$INSTALL_ROOT/deploy/athan-sysctl.conf" /etc/sysctl.d/90-athan-hub.conf
+systemctl daemon-reexec || true
+systemctl restart systemd-sysctl.service || true
 if [[ ! -e "$CONFIG_ROOT/updater.env" ]]; then
   cat > "$CONFIG_ROOT/updater.env" <<EOF
 ATHAN_UPDATE_REPOSITORY=https://github.com/${REPOSITORY}.git
