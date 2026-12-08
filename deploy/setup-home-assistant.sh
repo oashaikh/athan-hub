@@ -708,6 +708,17 @@ async def main():
             if view["path"] == "cameras":
                 view["cards"] += ring_cards
 
+        # Alexa Media Player 5.24+ brings Alexa's own shopping list in as a to-do list.
+        # The Shopping card shows it, so "Alexa, add carrots to the shopping list" lands there.
+        alexa_shopping = next((e["entity_id"] for e in entities if e["platform"] == "alexa_media"
+                               and e["entity_id"].startswith("todo.") and not e["disabled_by"]
+                               and e["entity_id"].endswith("_shopping_list")), None)
+        if alexa_shopping:
+            for view in home["views"]:
+                for card in view.get("cards", []):
+                    if card.get("type") == "custom:athan-list-card" and card.get("entity") == "todo.shopping_list":
+                        card["entity"] = alexa_shopping
+
         existing = {d["url_path"] for d in (await call({"type": "lovelace/dashboards/list"}))["result"]}
         dashboards = {
             "home-dashboard": ("Home", "mdi:home-variant", home),
