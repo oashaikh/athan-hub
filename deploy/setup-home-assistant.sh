@@ -640,7 +640,7 @@ async def main():
             "/local/community/layout-card-2.4.7.js": "module",
             "/local/community/mushroom-5.2.3.js": "module",
             "/local/athan-tv-nav.js?v=1": "module",
-            "/local/athan-list-card.js?v=2": "module",
+            "/local/athan-list-card.js?v=3": "module",
             "/local/athan-alexa-card.js?v=2": "module",
             "/local/athan-quran-card.js?v=10": "module",
             "https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@300;400;600;700&display=swap": "css",

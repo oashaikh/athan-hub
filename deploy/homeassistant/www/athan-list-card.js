@@ -68,7 +68,8 @@ h1 { font-size: 40px; font-weight: 300; letter-spacing: -0.02em; line-height: 1.
 
 .rows { list-style: none; margin: 0; padding: 0 0 4px; }
 .item { position: relative; overflow: hidden; }
-.bin { position: absolute; top: 0; right: 0; bottom: 0; left: 0; display: flex; align-items: center; justify-content: flex-end; padding-right: 24px; background: #e5484d; color: #fff; opacity: 0; }
+/* Only a backdrop for the swipe: it covers the whole item, editor included, so it must never take taps. */
+.bin { position: absolute; top: 0; right: 0; bottom: 0; left: 0; display: flex; align-items: center; justify-content: flex-end; padding-right: 24px; background: #e5484d; color: #fff; opacity: 0; pointer-events: none; }
 .slide { position: relative; display: flex; align-items: flex-start; gap: 14px; padding: 12px 18px; min-height: 52px;
   background: transparent; touch-action: pan-y; transition: transform 0.28s cubic-bezier(0.16, 1, 0.3, 1); }
 .item.dragging .slide { transition: none; }
