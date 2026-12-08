@@ -435,7 +435,8 @@ automation lists:
           adder: "{{ trigger.event.context.user_id }}"
           entity: "{{ call.entity_id if call.entity_id is string else call.entity_id | first }}"
           list_name: "{{ state_attr(entity, 'friendly_name') or entity }}"
-          who: "{{ states.person | selectattr('attributes.user_id', 'eq', adder) | map(attribute='name') | first | default('Someone') }}"
+          # No signed-in person behind the call: it came from Alexa (see the mover below).
+          who: "{{ states.person | selectattr('attributes.user_id', 'eq', adder) | map(attribute='name') | first | default('Alexa') }}"
           note: "{{ call.description | default('', true) }}"
           for_whom: "{{ note.splitlines()[0][1:] | trim if note.startswith('@') else '' }}"
           phones: >-
@@ -452,6 +453,105 @@ automation lists:
                   group: family-lists
                   url: /home-dashboard/lists
                   clickAction: /home-dashboard/lists
+
+  # "Alexa, add take the bins out for Judy to my to-do list" lands on Alexa's own
+  # to-do list (Alexa Media Player 5.24+). Each item moves into To-do, under the
+  # person named after "for", or Anyone; adding it there sends the push above.
+  - id: athan_hub_alexa_todo_in
+    alias: Move what Alexa puts on its to-do list into To-do
+    mode: queued
+    max: 20
+    triggers:
+      - trigger: state
+        entity_id: todo.alexa_to_do_list
+      - trigger: homeassistant
+        event: start
+    conditions:
+      - "{{ states('todo.alexa_to_do_list') | int(0) > 0 }}"
+    actions:
+      - action: todo.get_items
+        target:
+          entity_id: todo.alexa_to_do_list
+        data:
+          status: needs_action
+        response_variable: alexa
+      - repeat:
+          for_each: "{{ alexa['todo.alexa_to_do_list']['items'] }}"
+          sequence:
+            - variables:
+                said: "{{ repeat.item.summary }}"
+                who: >-
+                  {% set ns = namespace(who='') %}{% for p in states.person | map(attribute='name') %}{% if said | regex_search('(?i)\\bfor ' ~ p ~ '(?=$|[\\s,.!?])') %}{% set ns.who = p %}{% endif %}{% endfor %}{{ ns.who }}
+                item: >-
+                  {{ (said | regex_replace('(?i)\\s*\\bfor ' ~ who ~ '(?=$|[\\s,.!?])', '') if who else said) | trim }}
+            - action: todo.add_item
+              target:
+                entity_id: todo.to_do
+              data:
+                item: "{{ item }}"
+                description: "{{ '@' ~ who if who else none }}"
+            - action: todo.remove_item
+              target:
+                entity_id: todo.alexa_to_do_list
+              data:
+                item: "{{ repeat.item.uid }}"
+
+  # What Alexa (voice or the Alexa app) adds to the shopping list never goes
+  # through todo.add_item, so the push above misses it. The sensor below keeps
+  # the list's items and whether the last change had no signed-in person behind it.
+  - id: athan_hub_alexa_shopping_added
+    alias: Tell the family what Alexa adds to the shopping list
+    mode: queued
+    max: 20
+    triggers:
+      - trigger: state
+        entity_id: sensor.alexa_shopping_list_items
+        attribute: names
+    conditions:
+      - "{{ trigger.to_state.attributes.by_alexa and trigger.from_state is not none }}"
+    actions:
+      - variables:
+          before: "{{ trigger.from_state.attributes.names | default([], true) }}"
+          added: "{{ trigger.to_state.attributes.names | reject('in', before) | list }}"
+          phones: >-
+            {% set ns = namespace(out=[]) %}{% for p in states.person %}{% for t in p.attributes.device_trackers | default([]) %}{% set ns.out = ns.out + ['mobile_app_' ~ t.split('.')[1]] %}{% endfor %}{% endfor %}{{ ns.out }}
+      - condition: "{{ added | count > 0 }}"
+      - repeat:
+          for_each: "{{ phones }}"
+          sequence:
+            - action: "notify.{{ repeat.item }}"
+              continue_on_error: true
+              data:
+                title: Shopping list
+                message: "Alexa added {{ added | join(', ') }}"
+                data:
+                  group: family-lists
+                  url: /home-dashboard/lists
+                  clickAction: /home-dashboard/lists
+
+template:
+  - triggers:
+      - trigger: state
+        entity_id: todo.alexa_shopping_list
+      - trigger: homeassistant
+        event: start
+    conditions:
+      - "{{ states('todo.alexa_shopping_list') not in ['unknown', 'unavailable'] }}"
+    actions:
+      - action: todo.get_items
+        target:
+          entity_id: todo.alexa_shopping_list
+        data:
+          status: needs_action
+        response_variable: alexa
+    sensor:
+      - name: Alexa shopping list items
+        unique_id: athan_hub_alexa_shopping_list_items
+        icon: mdi:cart-outline
+        state: "{{ alexa['todo.alexa_shopping_list']['items'] | count }}"
+        attributes:
+          names: "{{ alexa['todo.alexa_shopping_list']['items'] | map(attribute='summary') | list }}"
+          by_alexa: "{{ trigger.platform == 'state' and trigger.to_state.context.user_id is none }}"
 YAML
 install -d -m 0700 "$CONFIG_DIR/athan"
 cat > "$CONFIG_DIR/athan/camera-wifi-request" <<'SH'
@@ -570,7 +670,7 @@ fi
 # scripts and automations without restarting Home Assistant.
 if [[ "${1:-}" == "--package-only" ]]; then
   token="$(ha_value ATHAN_HA_TOKEN)"
-  for domain in script automation input_text shell_command rest_command; do
+  for domain in script automation input_text shell_command rest_command template; do
     curl -fsS -o /dev/null -H "Authorization: Bearer $token" -X POST "http://127.0.0.1:8123/api/services/$domain/reload" || true
   done
   exit 0
@@ -708,8 +808,19 @@ async def main():
             if view["path"] == "cameras":
                 view["cards"] += ring_cards
 
-        # Alexa Media Player 5.24+ brings Alexa's own shopping list in as a to-do list.
-        # The Shopping card shows it, so "Alexa, add carrots to the shopping list" lands there.
+        # Alexa Media Player 5.24+ brings Alexa's own shopping and to-do lists in as
+        # to-do lists named after the account. Fixed names let the lists package
+        # (athan_hub_lists.yaml) refer to them.
+        for e in entities:
+            for kind in ("shopping_list", "to_do_list"):
+                want = f"todo.alexa_{kind}"
+                if (e["platform"] == "alexa_media" and e["entity_id"].startswith("todo.")
+                        and e["entity_id"].endswith("_" + kind) and e["entity_id"] != want):
+                    if (await call({"type": "config/entity_registry/update", "entity_id": e["entity_id"],
+                                    "new_entity_id": want})).get("success"):
+                        e["entity_id"] = want
+        # The Shopping card shows Alexa's shopping list, so "Alexa, add carrots to the
+        # shopping list" lands there.
         alexa_shopping = next((e["entity_id"] for e in entities if e["platform"] == "alexa_media"
                                and e["entity_id"].startswith("todo.") and not e["disabled_by"]
                                and e["entity_id"].endswith("_shopping_list")), None)
