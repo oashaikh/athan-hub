@@ -267,3 +267,21 @@ def test_prepare_output_reconnects_half_connected_device_without_sink(monkeypatc
     }
     assert disconnects == ["AA:BB:CC:DD:EE:FF"]
     assert connections == [("AA:BB:CC:DD:EE:FF", 7)]
+
+
+def test_repair_drops_the_stale_bond_then_pairs_while_the_echo_listens(monkeypatch) -> None:
+    steps: list[str] = []
+    monkeypatch.setattr(bluetooth, "_run", lambda args, **_kw: steps.append(" ".join(args[1:])) or (0, "", ""))
+    monkeypatch.setattr(bluetooth.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(bluetooth, "discover", lambda timeout_seconds=8: steps.append("scan") or [])
+    monkeypatch.setattr(bluetooth, "pair", lambda mac: steps.append(f"pair {mac}") or {"status": "connected"})
+    monkeypatch.setattr(bluetooth, "disconnect", lambda mac: steps.append("disconnect") or {})
+
+    bluetooth.repair("aa:bb:cc:dd:ee:ff", lambda: steps.append("ask"))
+
+    assert steps == ["remove AA:BB:CC:DD:EE:FF", "ask", "pairable on", "scan", "pair AA:BB:CC:DD:EE:FF", "disconnect"]
+
+
+def test_adapter_name_reads_the_alias(monkeypatch) -> None:
+    monkeypatch.setattr(bluetooth, "_run", lambda args, **_kw: (0, "Controller X athan [default]\n\tName: athan\n\tAlias: athan\n\tPowered: yes", ""))
+    assert bluetooth.adapter_name() == "athan"

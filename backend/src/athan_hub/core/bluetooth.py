@@ -69,6 +69,26 @@ def pair(mac: str) -> Dict[str, str]:
     return {"status": result["status"], "mac": mac, "stdout": result.get("stdout", ""), "stderr": result.get("stderr", "")}
 
 
+def adapter_name() -> str:
+    """The name this Rock shows to other Bluetooth devices."""
+    _code, out, _err = _run(["bluetoothctl", "show"])
+    match = re.search(r"^\s*Alias:\s*(.+)$", out, re.M)
+    return match.group(1).strip() if match else ""
+
+
+def repair(mac: str, ask_to_pair) -> Dict[str, str]:
+    """Pair again with a speaker that forgot us: drop our stale bond, have it listen, then pair."""
+    mac = normalise_mac(mac)
+    _run(["bluetoothctl", "remove", mac])
+    ask_to_pair()
+    time.sleep(4)  # the Echo takes a moment to start listening
+    _run(["bluetoothctl", "pairable", "on"])
+    discover(25)
+    result = pair(mac)
+    disconnect(mac)
+    return result
+
+
 def is_paired(mac: str) -> bool:
     code, out, _ = _run(["bluetoothctl", "info", normalise_mac(mac)])
     return code == 0 and "paired: yes" in out.lower()

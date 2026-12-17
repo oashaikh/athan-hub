@@ -3,7 +3,7 @@ import math
 import time
 from pathlib import Path
 
-from . import home_assistant
+from . import bluetooth, home_assistant
 from .logging import configure_logging
 from .playback import play_once, prepare_output
 from . import playback_state
@@ -19,6 +19,31 @@ _checked_occurrences: set[tuple[str, str, str]] = set()
 # How long before a prayer to confirm Home Assistant will accept it, so a failure
 # reaches the phone while there is still time to fix it.
 PREFLIGHT_SECONDS = 600
+_last_backup_repair = 0.0
+
+
+def _keep_bluetooth_backup_paired(db, mac) -> None:
+    """Re-pair the Bluetooth backup when the Echo has forgotten it (it then refuses us); at most once a day."""
+    global _last_backup_repair
+    if not mac or time.time() - _last_backup_repair < 86400:
+        return
+    try:
+        name = bluetooth.adapter_name()
+        if not name or not home_assistant.forgotten_by_echo(name):
+            return
+    except Exception as exc:
+        logger.warning("Could not check the Bluetooth backup: %s", exc)
+        return
+    _last_backup_repair = time.time()
+    try:
+        bluetooth.repair(mac, lambda: home_assistant.ask("pair bluetooth"))
+    except Exception as exc:
+        logger.warning("Bluetooth backup re-pair failed: %s", exc)
+        audit_service.add_entry(db, "WARNING", "Bluetooth backup re-pair failed", {"error": str(exc)})
+        home_assistant.alert(f"The Echo has forgotten the Bluetooth backup and re-pairing failed: {exc}")
+        return
+    audit_service.add_entry(db, "INFO", "Re-paired the Bluetooth backup with the Echo", {})
+    home_assistant.alert("The Echo had forgotten the Bluetooth backup; it is paired again.")
 
 
 def _occurrence_key(date_str: str, prayer: str, event_time) -> tuple[str, str, str]:
@@ -76,6 +101,8 @@ def tick() -> float:
                     logger.error("Pre-prayer check failed for %s: %s", prayer, exc)
                     audit_service.add_entry(db, "ERROR", f"Pre-prayer check failed for {prayer}", {"error": str(exc)})
                     home_assistant.alert(f"The {prayer} athan at {key[2]} may not play: {exc}")
+                else:
+                    _keep_bluetooth_backup_paired(db, bluetooth_service.get_echo_mac(db))
 
         if takeover_lead > 0 and not use_ha:
             for date_str, prayer, event_time in events:

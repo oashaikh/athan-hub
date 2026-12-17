@@ -87,6 +87,18 @@ def check() -> None:
         raise EchoUnavailable(f"{media_player} is unavailable in Home Assistant")
 
 
+def ask(text: str) -> None:
+    """Type a command to the Echo as if it were said aloud."""
+    _service("media_player", "play_media", {"entity_id": f"media_player.{_echo_slug()}", "media_content_id": text, "media_content_type": "custom"})
+
+
+def forgotten_by_echo(name: str) -> bool:
+    """True when the Echo's own Bluetooth list is known and lacks `name`, so it will refuse that device."""
+    echo = _state(f"media_player.{_echo_slug()}") or {}
+    paired = echo.get("attributes", {}).get("bluetooth_list")
+    return bool(paired) and name not in paired
+
+
 def alert(message: str) -> None:
     """Best-effort push to the household's phone through ATHAN_HA_ALERT_SERVICE."""
     service = get_settings().ha_alert_service
@@ -137,7 +149,7 @@ def play(
             if settings.ha_playback == "skill":
                 # Spoken to the Echo as if said aloud; the skill picks and streams the athan.
                 command = "ask call to prayer to play the morning prayer" if prayer == "fajr" else "ask call to prayer to play the athan"
-                _service("media_player", "play_media", {"entity_id": media_player, "media_content_id": command, "media_content_type": "custom"})
+                ask(command)
                 parts = [command]
             else:
                 _service("notify", settings.ha_notify_service, {"message": f"<audio src={quoteattr(parts[0])}/>", "data": {"type": "tts"}})

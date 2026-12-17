@@ -164,3 +164,24 @@ def test_alert_notifies_the_phone_and_never_raises(monkeypatch, settings) -> Non
 
     fake.failures = 1
     home_assistant.alert("ignored")  # a failing alert must not break playback handling
+
+
+def test_forgotten_by_echo_reads_the_echos_own_bluetooth_list(monkeypatch, settings) -> None:
+    fake = _install(monkeypatch, _FakeHomeAssistant())
+    attributes = fake.states["media_player.hallway_echo_pop"]["attributes"]
+    attributes["bluetooth_list"] = ["iPhone (2)"]
+    assert home_assistant.forgotten_by_echo("athan")
+    attributes["bluetooth_list"] = ["iPhone (2)", "athan"]
+    assert not home_assistant.forgotten_by_echo("athan")
+    attributes["bluetooth_list"] = []  # what Alexa Media Player reports when Amazon times out
+    assert not home_assistant.forgotten_by_echo("athan")
+
+
+def test_ask_types_a_command_to_the_echo(monkeypatch, settings) -> None:
+    fake = _install(monkeypatch, _FakeHomeAssistant())
+    home_assistant.ask("pair bluetooth")
+    assert fake.calls == [("/api/services/media_player/play_media", {
+        "entity_id": "media_player.hallway_echo_pop",
+        "media_content_id": "pair bluetooth",
+        "media_content_type": "custom",
+    })]

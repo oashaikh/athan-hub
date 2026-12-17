@@ -175,3 +175,25 @@ def test_tick_alerts_when_no_output_plays(monkeypatch) -> None:
 
     assert len(alerts) == 2
     assert "did not play" in alerts[1] and "speaker off" in alerts[1]
+
+
+def test_tick_repairs_a_forgotten_bluetooth_backup_at_most_once_a_day(monkeypatch) -> None:
+    event_time = dt.datetime(2026, 8, 29, 18, 0, tzinfo=dt.timezone.utc)
+    _configure_tick(monkeypatch, [event_time - dt.timedelta(minutes=5)] * 4, event_time)
+    scheduler._checked_occurrences.clear()
+    scheduler._last_backup_repair = 0.0
+    monkeypatch.setattr(scheduler.home_assistant, "enabled", lambda: True)
+    monkeypatch.setattr(scheduler.home_assistant, "check", lambda: None)
+    monkeypatch.setattr(scheduler.home_assistant, "forgotten_by_echo", lambda name: name == "athan")
+    monkeypatch.setattr(scheduler.bluetooth, "adapter_name", lambda: "athan")
+    repairs: list[str] = []
+    monkeypatch.setattr(scheduler.bluetooth, "repair", lambda mac, ask_to_pair: repairs.append(mac))
+    alerts: list[str] = []
+    monkeypatch.setattr(scheduler.home_assistant, "alert", alerts.append)
+
+    scheduler.tick()
+    scheduler._checked_occurrences.clear()  # the next prayer's check, the same day
+    scheduler.tick()
+
+    assert repairs == ["AA:BB:CC:DD:EE:FF"]
+    assert len(alerts) == 1 and "paired again" in alerts[0]
