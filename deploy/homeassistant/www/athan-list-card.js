@@ -2,11 +2,16 @@
 //
 // Works on any Home Assistant to-do list entity and adds what the built-in
 // card lacks: items assigned to people, collapsible list and person groups,
-// swipe left to delete, and select several (or all) to delete, with undo.
+// swipe left to delete, select several (or all) to delete with undo, and drag
+// the handle to reorder.
 //
 // An assignment is stored as a first line "@Name" in the item's description,
 // so it survives in Home Assistant itself and shows in its own to-do panel.
 // Lists that cannot hold descriptions (the Shopping list) are not assignable.
+//
+// Home Assistant keeps a reordered list's order itself. Lists it cannot reorder
+// (Alexa's shopping list) keep theirs in sensor.athan_list_order instead, saved
+// through script.athan_list_order, so every phone and the TV show the same order.
 //
 // No optional chaining or ??: the LG TV's browser (Chromium 68) cannot parse them.
 //
@@ -16,7 +21,7 @@
 //   color: "126, 240, 198"     # r, g, b of the list's accent
 //   count: "{n} open"          # header count; {n} is the number left
 //   empty: All clear           # header text when nothing is left
-//   order: due                 # due | alpha | manual (default)
+//   order: due                 # due | alpha | manual (default: drag to reorder)
 //   people: [Judy, Osama]      # default: every person in Home Assistant
 
 const STYLE = `
@@ -89,6 +94,13 @@ h1 { font-size: 40px; font-weight: 300; letter-spacing: -0.02em; line-height: 1.
 .meta .late { color: #ffc2a8; font-weight: 600; }
 .notes { white-space: pre-line; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .meta-who { margin-top: 1px; }
+/* touch-action: none lets a finger on the handle drag the row instead of scrolling the page. */
+.grip { flex: none; width: 44px; height: 44px; margin: -10px -14px -10px -6px; display: inline-flex; align-items: center; justify-content: center;
+  color: var(--secondary-text-color); touch-action: none; cursor: grab; user-select: none; -webkit-user-select: none; }
+.selecting .grip { display: none; }
+.item.lifted { z-index: 2; overflow: visible; }
+.item.lifted .slide { background: rgba(42, 17, 80, 0.92); border-radius: 14px; box-shadow: 0 10px 28px rgba(0, 0, 0, 0.4); }
+.item.lifted .grip { cursor: grabbing; }
 
 .editor { display: grid; gap: 10px; padding: 0 18px 16px 58px; }
 .editor input, .editor textarea { width: 100%; border: 0; border-radius: 12px; background: rgba(255, 255, 255, 0.1); color: var(--primary-text-color); font: inherit; font-size: 16px; padding: 12px 14px; outline: none; }
@@ -111,6 +123,7 @@ h1 { font-size: 40px; font-weight: 300; letter-spacing: -0.02em; line-height: 1.
 
 const PEOPLE_COLORS = ['255, 179, 138', '143, 211, 255', '126, 240, 198', '215, 196, 255', '255, 209, 102', '255, 156, 196'];
 const TAG = /^@([^\n]+?)\s*(?:\n|$)/;
+const ORDER = 'sensor.athan_list_order';
 
 const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const initials = (name) => name.split(/\s+/).map((p) => p[0]).join('').slice(0, 2).toUpperCase();
@@ -139,11 +152,15 @@ export function dueLabel(due, today = new Date()) {
   return { text: days < 0 ? `Overdue · ${date}` : `${date}${time}`, late: days < 0 };
 }
 
-export function sortItems(items, order) {
+// `saved` is a list of uids; items it lacks (new ones) go last, in Home Assistant's order.
+export function sortItems(items, order, saved) {
   const list = [...items];
   if (order === 'alpha') list.sort((a, b) => a.summary.localeCompare(b.summary));
-  if (order === 'due') {
+  else if (order === 'due') {
     list.sort((a, b) => (a.due || '9999').localeCompare(b.due || '9999'));
+  } else if (saved) {
+    const rank = (i) => { const r = saved.indexOf(i.uid); return r < 0 ? saved.length + items.indexOf(i) : r; };
+    list.sort((a, b) => rank(a) - rank(b)); // ranks are unique: the TV's sort is not stable
   }
   return list;
 }
@@ -175,11 +192,29 @@ class AthanListCard extends HTMLElement {
       this._renderAdd();
       this._render();
     }
+    if (hass.states[ORDER] !== this._orderState) {
+      this._orderState = hass.states[ORDER];
+      this._localOrder = null;
+      this._render();
+    }
   }
 
   get _canAssign() { return Boolean(this._features & 64) && this._people.length > 0; }
   get _canDue() { return Boolean(this._features & 16); }
   get _canNotes() { return Boolean(this._features & 64); }
+  get _canMove() { return Boolean(this._features & 8); }
+  get _canReorder() {
+    const order = this.config.order;
+    return (!order || order === 'manual') && (this._canMove || Boolean(this._orderState));
+  }
+
+  // The order saved for a list Home Assistant can't reorder; null when it keeps its own.
+  _savedOrder() {
+    if (this._canMove) return null;
+    if (this._localOrder) return this._localOrder;
+    const lists = this._orderState && this._orderState.attributes.lists;
+    return (lists && lists[this.config.entity]) || null;
+  }
 
   connectedCallback() { if (this._hass && !this._unsub) this._subscribe(); }
 
@@ -267,7 +302,7 @@ class AthanListCard extends HTMLElement {
     list.addEventListener('keydown', (e) => {
       if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('.text')) { e.preventDefault(); e.target.click(); }
     });
-    list.addEventListener('pointerdown', (e) => this._swipeStart(e));
+    list.addEventListener('pointerdown', (e) => (e.target.closest('.grip') ? this._dragStart(e) : this._swipeStart(e)));
     list.addEventListener('focusout', () => setTimeout(() => {
       if (this._dirty && !this._editing()) this._render();
     }));
@@ -341,8 +376,8 @@ class AthanListCard extends HTMLElement {
     const count = this.shadowRoot.querySelector('.count');
     count.textContent = n === 0 ? (this.config.empty || 'All done') : (this.config.count || '{n} left').replace('{n}', n);
 
-    // Typing in an item's editor must not be wiped by someone else's change.
-    if (this._editing()) { this._dirty = true; return; }
+    // Typing in an item's editor, or a drag, must not be wiped by someone else's change.
+    if (this._editing() || this._dragging) { this._dirty = true; return; }
     this._dirty = false;
 
     const order = this.config.order;
@@ -367,7 +402,8 @@ class AthanListCard extends HTMLElement {
     if (!groups.length) {
       list.innerHTML = `<div class="empty">Nothing here yet. Add the first one above.</div>`;
     } else {
-      list.innerHTML = groups.map((g) => this._group(g, sortItems(g.items, order))).join('');
+      const saved = this._savedOrder();
+      list.innerHTML = groups.map((g) => this._group(g, sortItems(g.items, order, saved))).join('');
     }
     this._card.classList.toggle('selecting', this._selecting);
     this._renderFooter();
@@ -414,6 +450,7 @@ class AthanListCard extends HTMLElement {
             ${meta ? `<div class="meta">${meta}</div>` : ''}
           </div>
           ${showWho && person && !done ? `<span class="meta-who" title="${esc(person.name)}">${this._avatar(person)}</span>` : ''}
+          ${this._canReorder && !done ? '<span class="grip" title="Drag to reorder"><ha-icon icon="mdi:drag-horizontal-variant"></ha-icon></span>' : ''}
         </div>
         ${this._open === item.uid && !this._selecting ? this._editor(item, who, notes) : ''}
       </li>`;
@@ -602,6 +639,66 @@ class AthanListCard extends HTMLElement {
     clearTimeout(this._pending && this._pending.timer);
     this._pending = { text, timer: setTimeout(() => { this._pending = null; this._renderFooter(); }, 5000) };
     this._renderFooter();
+  }
+
+  // ---- drag the handle to reorder ---------------------------------------
+  // The rows around the dragged one move, never the row itself: taking it out of
+  // the page, even for a moment, would end the drag.
+
+  _dragStart(e) {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    e.preventDefault();
+    const grip = e.target.closest('.grip');
+    const li = grip.closest('.item');
+    const ul = li.parentNode;
+    const before = li.previousElementSibling;
+    let top = e.clientY; // where the pointer would be if the row sat in its slot
+    this._dragging = true;
+    li.classList.add('lifted');
+    try { grip.setPointerCapture(e.pointerId); } catch (_) { /* no pointer to capture */ }
+    const move = (ev) => {
+      for (;;) {
+        const up = ev.clientY < top;
+        const sib = up ? li.previousElementSibling : li.nextElementSibling;
+        if (!sib || Math.abs(ev.clientY - top) <= sib.offsetHeight / 2) break;
+        ul.insertBefore(sib, up ? li.nextSibling : li);
+        top += up ? -sib.offsetHeight : sib.offsetHeight;
+      }
+      li.style.transform = `translateY(${ev.clientY - top}px)`;
+    };
+    const end = () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', end);
+      window.removeEventListener('pointercancel', end);
+      this._dragging = false;
+      li.classList.remove('lifted');
+      li.style.transform = '';
+      if (li.previousElementSibling !== before) this._drop(li);
+      else if (this._dirty) this._render();
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', end);
+    window.addEventListener('pointercancel', end);
+  }
+
+  _drop(li) {
+    const uid = li.dataset.uid;
+    const prev = li.previousElementSibling;
+    const order = sortItems(this._items, this.config.order, this._savedOrder()).map((i) => i.uid).filter((u) => u !== uid);
+    const at = prev ? order.indexOf(prev.dataset.uid) + 1 : order.indexOf(li.nextElementSibling.dataset.uid);
+    order.splice(at, 0, uid);
+    if (this._canMove) {
+      const msg = { type: 'todo/item/move', entity_id: this.config.entity, uid };
+      if (at > 0) msg.previous_uid = order[at - 1];
+      this._hass.connection.sendMessagePromise(msg).catch((e) => this._toast(`Couldn't save: ${e.message || e}`));
+      const byUid = new Map(this._items.map((i) => [i.uid, i]));
+      this._items = order.map((u) => byUid.get(u));
+    } else {
+      this._localOrder = order;
+      this._hass.callService('script', 'athan_list_order', { entity: this.config.entity, order })
+        .catch((e) => this._toast(`Couldn't save: ${e.message || e}`));
+    }
+    this._render();
   }
 
   // ---- swipe left to delete --------------------------------------------

@@ -2,34 +2,54 @@
 // app, but jsdom here is the cheapest place to exercise it.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 // @ts-expect-error plain JS module without types
-import { buildDescription, parseDescription } from '../../deploy/homeassistant/www/athan-list-card.js'
+import { buildDescription, parseDescription, sortItems } from '../../deploy/homeassistant/www/athan-list-card.js'
 
 type Item = { uid: string; summary: string; status: string; description?: string; due?: string }
 
-function mount(items: Item[], features = 1 | 2 | 4 | 16 | 64) {
+function mount(items: Item[], features = 1 | 2 | 4 | 16 | 64, config: object = { order: 'alpha' }, states: object = {}) {
   let push: (msg: { items: Item[] }) => void = () => {}
   const callService = vi.fn().mockResolvedValue(undefined)
+  const sendMessagePromise = vi.fn().mockResolvedValue(null)
   const hass = {
     states: {
       'todo.to_do': { entity_id: 'todo.to_do', attributes: { supported_features: features } },
       'person.judy': { entity_id: 'person.judy', attributes: { friendly_name: 'Judy' } },
       'person.osama': { entity_id: 'person.osama', attributes: { friendly_name: 'Osama' } },
+      ...states,
     },
     callService,
     connection: {
       subscribeMessage: (cb: typeof push) => { push = cb; return Promise.resolve(() => {}) },
+      sendMessagePromise,
     },
   }
   const card = document.createElement('athan-list-card') as HTMLElement & {
     setConfig(c: object): void; hass: object
   }
-  card.setConfig({ entity: 'todo.to_do', title: 'To-do', count: '{n} open', order: 'alpha' })
+  card.setConfig({ entity: 'todo.to_do', title: 'To-do', count: '{n} open', ...config })
   document.body.appendChild(card)
   card.hass = hass
   push({ items })
   const root = card.shadowRoot!
   const click = (sel: string) => (root.querySelector(sel) as HTMLElement).click()
-  return { card, root, click, callService, push }
+  return { card, root, click, callService, sendMessagePromise, push }
+}
+
+// No description support, so one ungrouped list, like the Shopping list.
+const shop: Item[] = [
+  { uid: 'm', summary: 'Milk', status: 'needs_action' },
+  { uid: 'e', summary: 'Eggs', status: 'needs_action' },
+  { uid: 'b', summary: 'Bread', status: 'needs_action' },
+  { uid: 'x', summary: 'Apples', status: 'completed' },
+]
+const rows = (root: ShadowRoot) => [...root.querySelectorAll('.item')].map((li) => (li as HTMLElement).dataset.uid)
+
+// Rows are 50px tall; jsdom has no layout of its own.
+function drag(root: ShadowRoot, uid: string, dy: number) {
+  const grip = root.querySelector(`.item[data-uid="${uid}"] .grip`)!
+  grip.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, clientY: 100 }))
+  window.dispatchEvent(new MouseEvent('pointermove', { clientY: 100 + dy }))
+  window.dispatchEvent(new MouseEvent('pointerup', { clientY: 100 + dy }))
 }
 
 const items: Item[] = [
@@ -140,6 +160,57 @@ describe('athan-list-card', () => {
     input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))
     expect(callService).toHaveBeenCalledWith('todo', 'add_item',
       { item: 'Renew passport', description: '@Osama' }, { entity_id: 'todo.to_do' })
+  })
+
+  it('keeps a saved order, with new items at the end', () => {
+    expect(sortItems(shop, undefined, ['b', 'x', 'm']).map((i: Item) => i.uid)).toEqual(['b', 'x', 'm', 'e'])
+    expect(sortItems(shop, 'alpha', ['b', 'x', 'm']).map((i: Item) => i.uid)).toEqual(['x', 'b', 'e', 'm'])
+  })
+
+  it("shows Home Assistant's order, not alphabetical, by default", () => {
+    const { root } = mount(shop, 1 | 2 | 4 | 8, {})
+    expect(rows(root)).toEqual(['m', 'e', 'b', 'x'])
+  })
+
+  describe('drag to reorder', () => {
+    beforeEach(() => { Object.defineProperty(HTMLElement.prototype, 'offsetHeight', { configurable: true, get: () => 50 }) })
+    afterEach(() => { delete (HTMLElement.prototype as { offsetHeight?: number }).offsetHeight })
+
+    it('moves an item and Home Assistant keeps the new order', () => {
+      const { root, sendMessagePromise } = mount(shop, 1 | 2 | 4 | 8, {})
+      drag(root, 'm', 60)
+      expect(rows(root)).toEqual(['e', 'm', 'b', 'x'])
+      expect(sendMessagePromise).toHaveBeenLastCalledWith({ type: 'todo/item/move', entity_id: 'todo.to_do', uid: 'm', previous_uid: 'e' })
+      drag(root, 'b', -110)
+      expect(rows(root)).toEqual(['b', 'e', 'm', 'x'])
+      expect(sendMessagePromise).toHaveBeenLastCalledWith({ type: 'todo/item/move', entity_id: 'todo.to_do', uid: 'b' })
+    })
+
+    it('a drag that ends where it began saves nothing', () => {
+      const { root, sendMessagePromise } = mount(shop, 1 | 2 | 4 | 8, {})
+      drag(root, 'e', 20)
+      expect(rows(root)).toEqual(['m', 'e', 'b', 'x'])
+      expect(sendMessagePromise).not.toHaveBeenCalled()
+    })
+
+    it("saves the order of a list Home Assistant can't reorder, like Alexa's", () => {
+      const saved = { 'sensor.athan_list_order': { entity_id: 'sensor.athan_list_order', attributes: { lists: { 'todo.to_do': ['b', 'e', 'm'] } } } }
+      const { root, callService } = mount(shop, 1 | 2 | 4, {}, saved)
+      expect(rows(root)).toEqual(['b', 'e', 'm', 'x'])
+      drag(root, 'b', 60)
+      expect(rows(root)).toEqual(['e', 'b', 'm', 'x'])
+      expect(callService).toHaveBeenCalledWith('script', 'athan_list_order', { entity: 'todo.to_do', order: ['e', 'b', 'm', 'x'] })
+    })
+
+    it('offers no handle where an order cannot be kept', () => {
+      expect(mount(shop, 1 | 2 | 4, {}).root.querySelector('.grip')).toBeNull()
+      document.body.innerHTML = ''
+      expect(mount(shop, 1 | 2 | 4 | 8).root.querySelector('.grip')).toBeNull()
+      document.body.innerHTML = ''
+      const { root } = mount(shop, 1 | 2 | 4 | 8, {})
+      expect(root.querySelectorAll('.grip')).toHaveLength(3)
+      expect(root.querySelector('.item[data-uid="x"] .grip')).toBeNull()
+    })
   })
 
   it('lists without descriptions are not assignable', () => {

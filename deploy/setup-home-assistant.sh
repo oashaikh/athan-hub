@@ -552,6 +552,34 @@ template:
         attributes:
           names: "{{ alexa['todo.alexa_shopping_list']['items'] | map(attribute='summary') | list }}"
           by_alexa: "{{ trigger.platform == 'state' and trigger.to_state.context.user_id is none }}"
+
+  # The Lists cards' order for lists Home Assistant can't reorder (Alexa's shopping
+  # list): "lists" maps each list to its items' uids, in order. Restored on restart.
+  - triggers:
+      - trigger: event
+        event_type: athan_list_order
+    sensor:
+      - name: Athan list order
+        unique_id: athan_hub_list_order
+        icon: mdi:sort
+        state: "{{ trigger.event.data.entity }}"
+        attributes:
+          lists: "{{ dict(this.attributes.lists | default({}), **{trigger.event.data.entity: trigger.event.data.order}) }}"
+
+script:
+  athan_list_order:
+    alias: Save a list's order
+    mode: queued
+    fields:
+      entity:
+        description: The to-do list, such as todo.alexa_shopping_list
+      order:
+        description: Its items' uids, in order
+    sequence:
+      - event: athan_list_order
+        event_data:
+          entity: "{{ entity }}"
+          order: "{{ order }}"
 YAML
 install -d -m 0700 "$CONFIG_DIR/athan"
 cat > "$CONFIG_DIR/athan/camera-wifi-request" <<'SH'
@@ -740,7 +768,7 @@ async def main():
             "/local/community/layout-card-2.4.7.js": "module",
             "/local/community/mushroom-5.2.3.js": "module",
             "/local/athan-tv-nav.js?v=1": "module",
-            "/local/athan-list-card.js?v=3": "module",
+            "/local/athan-list-card.js?v=4": "module",
             "/local/athan-alexa-card.js?v=2": "module",
             "/local/athan-quran-card.js?v=10": "module",
             "https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@300;400;600;700&display=swap": "css",

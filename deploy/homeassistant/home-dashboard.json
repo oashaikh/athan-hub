@@ -1229,8 +1229,7 @@
           "title": "Shopping",
           "color": "255, 209, 102",
           "count": "{n} to get",
-          "empty": "All stocked",
-          "order": "alpha"
+          "empty": "All stocked"
         },
         {
           "type": "custom:athan-list-card",
@@ -1238,8 +1237,7 @@
           "title": "To-do",
           "color": "126, 240, 198",
           "count": "{n} open",
-          "empty": "All clear",
-          "order": "due"
+          "empty": "All clear"
         },
         {
           "type": "custom:athan-list-card",
@@ -1247,8 +1245,7 @@
           "title": "Chores",
           "color": "143, 211, 255",
           "count": "{n} left",
-          "empty": "All done",
-          "order": "due"
+          "empty": "All done"
         },
         {
           "type": "custom:athan-list-card",
