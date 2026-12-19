@@ -10,6 +10,8 @@ function mount(items: Item[], features = 1 | 2 | 4 | 16 | 64, config: object = {
   let push: (msg: { items: Item[] }) => void = () => {}
   const callService = vi.fn().mockResolvedValue(undefined)
   const sendMessagePromise = vi.fn().mockResolvedValue(null)
+  const server = { items } // what Home Assistant would answer todo/item/list with
+  const subscribeMessage = vi.fn((cb: typeof push) => { push = cb; return Promise.resolve(() => {}) })
   const hass = {
     states: {
       'todo.to_do': { entity_id: 'todo.to_do', attributes: { supported_features: features } },
@@ -18,10 +20,8 @@ function mount(items: Item[], features = 1 | 2 | 4 | 16 | 64, config: object = {
       ...states,
     },
     callService,
-    connection: {
-      subscribeMessage: (cb: typeof push) => { push = cb; return Promise.resolve(() => {}) },
-      sendMessagePromise,
-    },
+    callWS: vi.fn(() => Promise.resolve({ items: server.items })),
+    connection: { connected: true, subscribeMessage, sendMessagePromise },
   }
   const card = document.createElement('athan-list-card') as HTMLElement & {
     setConfig(c: object): void; hass: object
@@ -32,7 +32,7 @@ function mount(items: Item[], features = 1 | 2 | 4 | 16 | 64, config: object = {
   push({ items })
   const root = card.shadowRoot!
   const click = (sel: string) => (root.querySelector(sel) as HTMLElement).click()
-  return { card, root, click, callService, sendMessagePromise, push }
+  return { card, root, click, callService, sendMessagePromise, subscribeMessage, hass, server, push: (m: { items: Item[] }) => push(m) }
 }
 
 // No description support, so one ungrouped list, like the Shopping list.
@@ -211,6 +211,30 @@ describe('athan-list-card', () => {
       expect(root.querySelectorAll('.grip')).toHaveLength(3)
       expect(root.querySelector('.item[data-uid="x"] .grip')).toBeNull()
     })
+  })
+
+  it("shows its own change even when live updates have stopped, and logs that they had", async () => {
+    const { root, click, callService, server } = mount(shop, 1 | 2 | 4 | 8, {})
+    server.items = shop.map((i) => (i.uid === 'e' ? { ...i, status: 'completed' } : i))
+    click('.item[data-uid="e"] .check')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(root.querySelector('.item[data-uid="e"]')!.classList.contains('done')).toBe(true)
+    expect(callService).toHaveBeenCalledWith('system_log', 'write', expect.objectContaining({ level: 'warning' }))
+  })
+
+  it('waits for Home Assistant to be reachable before listening for changes', () => {
+    const { card, hass, subscribeMessage } = mount(shop, 1 | 2 | 4 | 8, {})
+    expect(subscribeMessage).toHaveBeenCalledTimes(1)
+    document.body.innerHTML = ''
+    hass.connection.connected = false
+    const again = document.createElement('athan-list-card') as typeof card
+    again.setConfig({ entity: 'todo.to_do' })
+    document.body.appendChild(again)
+    again.hass = hass
+    expect(subscribeMessage).toHaveBeenCalledTimes(1) // a subscription sent now would never start
+    hass.connection.connected = true
+    again.hass = { ...hass }
+    expect(subscribeMessage).toHaveBeenCalledTimes(2)
   })
 
   it('lists without descriptions are not assignable', () => {

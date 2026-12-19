@@ -184,7 +184,7 @@ class AthanListCard extends HTMLElement {
     const first = !this._hass;
     this._hass = hass;
     if (first || this._people === undefined) this._people = this._findPeople();
-    if (first) this._subscribe();
+    this._subscribe(); // a no-op once subscribed; otherwise retries after Home Assistant is back
     const state = hass.states[this.config.entity];
     const features = state ? state.attributes.supported_features || 0 : 0;
     if (features !== this._features) {
@@ -227,8 +227,10 @@ class AthanListCard extends HTMLElement {
 
   // ---- data -------------------------------------------------------------
 
+  // A subscription sent while the connection is down never starts, and the card
+  // would then miss every change until the page was reloaded.
   _subscribe() {
-    if (!this._hass || this._unsub || !this.isConnected) return;
+    if (!this._hass || this._unsub || !this.isConnected || this._hass.connection.connected === false) return;
     this._unsub = this._hass.connection.subscribeMessage((msg) => {
       this._items = msg.items || [];
       this._render();
@@ -238,7 +240,23 @@ class AthanListCard extends HTMLElement {
 
   _call(service, data) {
     return this._hass.callService('todo', service, data, { entity_id: this.config.entity })
-      .catch((e) => this._toast(`Couldn't save: ${e.message || e}`));
+      .then(() => this._reread().catch(() => {}), (e) => this._toast(`Couldn't save: ${e.message || e}`));
+  }
+
+  // After a change made here, read the list again rather than trust the live
+  // updates alone: in the iPhone app they can stop after it has been asleep.
+  _reread() {
+    return this._hass.callWS({ type: 'todo/item/list', entity_id: this.config.entity }).then((r) => {
+      if (JSON.stringify(r.items) === JSON.stringify(this._items)) return;
+      if (!this._reported) {
+        this._reported = true;
+        this._hass.callService('system_log', 'write', {
+          message: `athan-list-card: live updates for ${this.config.entity} had stopped; read the list again`, level: 'warning',
+        }).catch(() => {});
+      }
+      this._items = r.items;
+      this._render();
+    });
   }
 
   _findPeople() {
